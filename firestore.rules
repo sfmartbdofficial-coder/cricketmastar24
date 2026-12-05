@@ -1,0 +1,124 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {userId} (matches request.auth.uid)
+    // Fields:
+    //   - uid: string (required, immutable, matches userId)
+    //   - userName: string (required, 1..60 chars)
+    //   - langCode: string (required, 2..10 chars)
+    //   - tossAlert: bool (required)
+    //   - wicketAlert: bool (required)
+    //   - matchStartAlert: bool (required)
+    //   - voiceEnabled: bool (required)
+    //   - fcmToken: string (optional, <= 512 chars)
+    //   - topic: string (optional, <= 64 chars)
+    //   - enabledAlerts: map<string, bool> (optional, only the 14 alert keys)
+    //   - updatedAt: string (required, 1..64 chars)
+    //
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isValidEnabledAlertsMap(alerts) {
+      return alerts is map
+        && alerts.keys().hasOnly([
+          'toss',
+          'wicket',
+          'match_end',
+          'fifty',
+          'hundred',
+          'innings_end',
+          'rain',
+          'match_resumed',
+          'super_over',
+          'match_winner',
+          'match_start',
+          'hat_trick',
+          'man_of_the_match',
+          'four'
+        ])
+        && (!('toss' in alerts) || alerts.toss is bool)
+        && (!('wicket' in alerts) || alerts.wicket is bool)
+        && (!('match_end' in alerts) || alerts.match_end is bool)
+        && (!('fifty' in alerts) || alerts.fifty is bool)
+        && (!('hundred' in alerts) || alerts.hundred is bool)
+        && (!('innings_end' in alerts) || alerts.innings_end is bool)
+        && (!('rain' in alerts) || alerts.rain is bool)
+        && (!('match_resumed' in alerts) || alerts.match_resumed is bool)
+        && (!('super_over' in alerts) || alerts.super_over is bool)
+        && (!('match_winner' in alerts) || alerts.match_winner is bool)
+        && (!('match_start' in alerts) || alerts.match_start is bool)
+        && (!('hat_trick' in alerts) || alerts.hat_trick is bool)
+        && (!('man_of_the_match' in alerts) || alerts.man_of_the_match is bool)
+        && (!('four' in alerts) || alerts.four is bool);
+    }
+
+    function isValidUserSmartAlertProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'userName',
+          'langCode',
+          'tossAlert',
+          'wicketAlert',
+          'matchStartAlert',
+          'voiceEnabled',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'userName',
+          'langCode',
+          'tossAlert',
+          'wicketAlert',
+          'matchStartAlert',
+          'voiceEnabled',
+          'fcmToken',
+          'topic',
+          'enabledAlerts',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == userId
+        && data.userName is string
+        && data.userName.size() >= 1
+        && data.userName.size() <= 60
+        && data.langCode is string
+        && data.langCode.size() >= 2
+        && data.langCode.size() <= 10
+        && data.tossAlert is bool
+        && data.wicketAlert is bool
+        && data.matchStartAlert is bool
+        && data.voiceEnabled is bool
+        && (!('fcmToken' in data) || (data.fcmToken is string && data.fcmToken.size() <= 512))
+        && (!('topic' in data) || (data.topic is string && data.topic.size() <= 64))
+        && (!('enabledAlerts' in data) || isValidEnabledAlertsMap(data.enabledAlerts))
+        && data.updatedAt is string
+        && data.updatedAt.size() >= 1
+        && data.updatedAt.size() <= 64;
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUserSmartAlertProfile(request.resource.data, userId);
+      allow update: if isOwner(userId)
+        && isValidUserSmartAlertProfile(request.resource.data, userId)
+        && request.resource.data.uid == resource.data.uid;
+      allow delete: if isOwner(userId);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

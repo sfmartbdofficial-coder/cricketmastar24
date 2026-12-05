@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="cmBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070B12" />
+      <stop offset="55%" stop-color="#0C241C" />
+      <stop offset="100%" stop-color="#008F6B" />
+    </linearGradient>
+    <linearGradient id="cmGreen" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6DFF0A" />
+      <stop offset="100%" stop-color="#10B981" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#cmBg)" />
+  <rect x="22" y="22" width="468" height="468" rx="94" fill="none" stroke="#5BE800" stroke-opacity="0.32" stroke-width="6" />
+  <!-- Bold 'C' -->
+  <path
+    d="M168 134 C208 134 237 153 249 184 L210 199 C202 181 188 171 168 171 C138 171 120 193 120 226 C120 259 138 281 168 281 C189 281 203 270 211 251 L250 266 C237 298 208 318 168 318 C114 318 76 279 76 226 C76 173 114 134 168 134 Z"
+    fill="url(#cmGreen)"
+  />
+  <!-- Bold 'M' -->
+  <path
+    d="M266 314 L266 138 L312 138 L355 226 L398 138 L444 138 L444 314 L404 314 L404 206 L368 278 L342 278 L306 206 L306 314 Z"
+    fill="#FFFFFF"
+  />
+  <!-- Live Cricket Ball Accent -->
+  <circle cx="404" cy="96" r="22" fill="#EF4444" stroke="#FFFFFF" stroke-width="5" />
+  <!-- Bottom cricketmaster24.com Brand Pill -->
+  <rect x="64" y="360" width="384" height="68" rx="34" fill="#06120E" fill-opacity="0.92" stroke="#5BE800" stroke-opacity="0.55" stroke-width="3" />
+  <text
+    x="256"
+    y="404"
+    text-anchor="middle"
+    fill="#FFFFFF"
+    font-family="Arial, Helvetica, sans-serif"
+    font-size="31"
+    font-weight="800"
+    letter-spacing="0.4"
+  >cricketmaster<tspan fill="#5BE800">24.com</tspan></text>
+</svg>

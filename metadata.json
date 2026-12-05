@@ -1,0 +1,6 @@
+{
+  "name": "Cricket Master - Live Score & Fantasy",
+  "description": "Cricbuzz-style live cricket score, ball-by-ball commentary, scorecard, fantasy tips, points table, and international cricket updates.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

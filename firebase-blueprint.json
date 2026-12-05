@@ -1,0 +1,74 @@
+{
+  "entities": {
+    "UserSmartAlertProfile": {
+      "title": "UserSmartAlertProfile",
+      "description": "Per-user Cricket Master profile, preferred language, FCM push token, topic subscription, and all 14 notification toggles.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID owning this profile document."
+        },
+        "userName": {
+          "type": "string",
+          "description": "User display name used for personalized voice alerts."
+        },
+        "langCode": {
+          "type": "string",
+          "description": "ISO language code for TTS and push notifications."
+        },
+        "tossAlert": {
+          "type": "boolean",
+          "description": "Whether Toss push & voice alerts are enabled."
+        },
+        "wicketAlert": {
+          "type": "boolean",
+          "description": "Whether Wicket push & voice alerts are enabled."
+        },
+        "matchStartAlert": {
+          "type": "boolean",
+          "description": "Whether Match Start push & voice alerts are enabled."
+        },
+        "voiceEnabled": {
+          "type": "boolean",
+          "description": "Whether Text-to-Speech voice alerts are enabled."
+        },
+        "fcmToken": {
+          "type": "string",
+          "description": "Firebase Cloud Messaging device token subscribed to all_cricket_fans."
+        },
+        "topic": {
+          "type": "string",
+          "description": "FCM topic name subscribed by this device (all_cricket_fans)."
+        },
+        "enabledAlerts": {
+          "type": "object",
+          "description": "Individual ON/OFF toggles for all 14 Cricket Master push notification events."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last ISO timestamp when settings were synced."
+        }
+      },
+      "required": [
+        "uid",
+        "userName",
+        "langCode",
+        "tossAlert",
+        "wicketAlert",
+        "matchStartAlert",
+        "voiceEnabled",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserSmartAlertProfile"
+      },
+      "description": "Stores each authenticated user's 14-event push alert preferences, name, language, and FCM push token."
+    }
+  }
+}

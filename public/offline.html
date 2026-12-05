@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="bn">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0B0F17" />
+    <title>cricketmaster24.com — Offline</title>
+    <style>
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background: radial-gradient(circle at top, #0f2920 0%, #0b0f17 65%);
+        color: #f8fafc;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+      .card {
+        width: 100%;
+        max-width: 380px;
+        background: rgba(19, 26, 38, 0.94);
+        border: 1px solid rgba(91, 232, 0, 0.28);
+        border-radius: 24px;
+        padding: 28px 22px;
+        text-align: center;
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+      }
+      .logo-wrap {
+        width: 96px;
+        height: 96px;
+        margin: 0 auto 14px;
+        border-radius: 22px;
+        overflow: hidden;
+        box-shadow: 0 10px 28px rgba(16, 185, 129, 0.28);
+      }
+      .brand {
+        font-size: 20px;
+        font-weight: 900;
+        letter-spacing: -0.02em;
+        margin: 0 0 8px;
+      }
+      .brand span { color: #5be800; }
+      .badge {
+        display: inline-block;
+        padding: 4px 12px;
+        border-radius: 999px;
+        background: rgba(245, 158, 11, 0.16);
+        border: 1px solid rgba(245, 158, 11, 0.45);
+        color: #fbbf24;
+        font-size: 12px;
+        font-weight: 700;
+        margin-bottom: 12px;
+      }
+      p {
+        margin: 0 0 20px;
+        font-size: 13.5px;
+        line-height: 1.55;
+        color: #cbd5e1;
+      }
+      button {
+        width: 100%;
+        padding: 12px 16px;
+        border: 0;
+        border-radius: 14px;
+        background: linear-gradient(90deg, #5be800, #10b981);
+        color: #06120e;
+        font-size: 14px;
+        font-weight: 800;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div class="logo-wrap">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="96" height="96" aria-label="cricketmaster24.com logo">
+          <defs>
+            <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#070B12" />
+              <stop offset="55%" stop-color="#0C241C" />
+              <stop offset="100%" stop-color="#008F6B" />
+            </linearGradient>
+          </defs>
+          <rect width="512" height="512" rx="112" fill="url(#bg)" />
+          <path d="M168 134 C208 134 237 153 249 184 L210 199 C202 181 188 171 168 171 C138 171 120 193 120 226 C120 259 138 281 168 281 C189 281 203 270 211 251 L250 266 C237 298 208 318 168 318 C114 318 76 279 76 226 C76 173 114 134 168 134 Z" fill="#5BE800" />
+          <path d="M266 314 L266 138 L312 138 L355 226 L398 138 L444 138 L444 314 L404 314 L404 206 L368 278 L342 278 L306 206 L306 314 Z" fill="#FFFFFF" />
+          <circle cx="404" cy="96" r="22" fill="#EF4444" stroke="#FFFFFF" stroke-width="5" />
+          <rect x="64" y="360" width="384" height="68" rx="34" fill="#06120E" stroke="#5BE800" stroke-opacity="0.55" stroke-width="3" />
+          <text x="256" y="404" text-anchor="middle" fill="#FFFFFF" font-family="Arial, sans-serif" font-size="31" font-weight="800">cricketmaster<tspan fill="#5BE800">24.com</tspan></text>
+        </svg>
+      </div>
+      <div class="badge">অফলাইন মোড • Offline</div>
+      <h1 class="brand">cricketmaster<span>24.com</span></h1>
+      <p>আপনার ফোনে এখন ইন্টারনেট সংযোগ নেই। সংযোগ ফিরে এলে আবার চেষ্টা করুন বা হোম পেজে যান।</p>
+      <button type="button" onclick="window.location.href='/'">আবার চেষ্টা করুন • Retry</button>
+    </main>
+  </body>
+</html>

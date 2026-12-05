@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0B0F17" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="cricketmaster24.com" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
+    <link rel="icon" type="image/png" sizes="512x512" href="/pwa-512x512.png" />
+    <title>cricketmaster24.com - Live Cricket Score, Commentary & AI Signals</title>
+    <meta name="description" content="cricketmaster24.com - Live cricket scores, ball-by-ball commentary, scorecard, AI signals, polls, and international cricket updates." />
+    <meta property="og:title" content="cricketmaster24.com - Live Cricket Score, Commentary & AI Signals" />
+    <meta property="og:description" content="cricketmaster24.com - Live cricket scores, ball-by-ball commentary, scorecard, AI signals, polls, and international cricket updates." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  </head>
+  <body class="bg-[#F5F6F8] dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100 antialiased selection:bg-[#10B981] selection:text-white">
+    <div id="root">
+      <!-- Offline-safe instant brand boot screen with inline SVG logo (zero network dependency) -->
+      <div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#0B0F17;color:#FFFFFF;font-family:system-ui,-apple-system,sans-serif;gap:14px;padding:24px;text-align:center;">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="88" height="88" aria-label="cricketmaster24.com">
+          <defs>
+            <linearGradient id="cmBootBg" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#070B12" />
+              <stop offset="55%" stop-color="#0C241C" />
+              <stop offset="100%" stop-color="#008F6B" />
+            </linearGradient>
+          </defs>
+          <rect width="512" height="512" rx="112" fill="url(#cmBootBg)" />
+          <path d="M168 134 C208 134 237 153 249 184 L210 199 C202 181 188 171 168 171 C138 171 120 193 120 226 C120 259 138 281 168 281 C189 281 203 270 211 251 L250 266 C237 298 208 318 168 318 C114 318 76 279 76 226 C76 173 114 134 168 134 Z" fill="#5BE800" />
+          <path d="M266 314 L266 138 L312 138 L355 226 L398 138 L444 138 L444 314 L404 314 L404 206 L368 278 L342 278 L306 206 L306 314 Z" fill="#FFFFFF" />
+          <circle cx="404" cy="96" r="22" fill="#EF4444" stroke="#FFFFFF" stroke-width="5" />
+          <rect x="64" y="360" width="384" height="68" rx="34" fill="#06120E" stroke="#5BE800" stroke-opacity="0.55" stroke-width="3" />
+          <text x="256" y="404" text-anchor="middle" fill="#FFFFFF" font-family="Arial, sans-serif" font-size="31" font-weight="800">cricketmaster<tspan fill="#5BE800">24.com</tspan></text>
+        </svg>
+        <div style="font-size:18px;font-weight:800;letter-spacing:-0.02em;">cricketmaster<span style="color:#5BE800;">24.com</span></div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
