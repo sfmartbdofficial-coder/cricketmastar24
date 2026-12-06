@@ -460,9 +460,9 @@ export const CricketGuruHome: React.FC<CricketGuruHomeProps> = ({
                       </div>
                     </div>
 
-                    {/* Simple Visual Tug-of-War Win Bar */}
+                    {/* Simple Visual Tug-of-War Win Bar + Match Status & Venue */}
                     {slideMatch.status !== 'upcoming' ? (
-                      <div className="px-4 pb-1.5 space-y-1">
+                      <div className="px-4 pb-2 space-y-1.5">
                         <div className="flex items-center justify-between text-[11px] font-bold font-mono-nums">
                           <span className="text-[#16a34a] dark:text-[#5BE800]">
                             {leftTeam.shortName} {leftWinPct}%
@@ -490,6 +490,14 @@ export const CricketGuruHome: React.FC<CricketGuruHomeProps> = ({
                             className="bg-[#0284c7] transition-all duration-300"
                             style={{ width: `${Math.max(0, 100 - leftWinPct)}%` }}
                           />
+                        </div>
+                        <div className="pt-1 border-t border-slate-100 dark:border-slate-800/70 flex items-center justify-between gap-2 text-[10.5px] font-semibold">
+                          <span className="text-[#16a34a] dark:text-[#5BE800] truncate">
+                            {slideMatch.statusText}
+                          </span>
+                          <span className="text-slate-500 dark:text-slate-400 truncate max-w-[46%] text-right">
+                            {slideMatch.venue.split(',')[0]}
+                          </span>
                         </div>
                       </div>
                     ) : (

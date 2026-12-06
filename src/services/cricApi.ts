@@ -1,6 +1,22 @@
 import { MATCHES_DATA } from '../data/mockCricketData';
 import { CricketMatch } from '../types/cricket';
 
+let activeTurnstileAccessToken: string | null = null;
+
+export function setTurnstileAccessToken(token: string | null): void {
+  activeTurnstileAccessToken = token;
+}
+
+export function getTurnstileAccessToken(): string | null {
+  return activeTurnstileAccessToken;
+}
+
+function getTurnstileAuthHeaders(): Record<string, string> {
+  return activeTurnstileAccessToken
+    ? { Authorization: `Bearer ${activeTurnstileAccessToken}` }
+    : {};
+}
+
 export interface CricApiCurrentMatchInning {
   r?: number;
   w?: number;
@@ -21,6 +37,8 @@ export interface CricApiScoreItem {
   t1img?: string;
   t2img?: string;
   series?: string;
+  matchNum?: string;
+  venue?: string;
   name?: string;
   teams?: string[];
   teamInfo?: Array<{ name?: string; shortname?: string; img?: string }>;
@@ -270,6 +288,21 @@ function computeWinProbability(
   return { team1: 100 - team2Prob, team2: team2Prob };
 }
 
+function parseEntityDate(rawDate?: string): { timeLabel: string; dateLabel: string } {
+  if (!rawDate) return { timeLabel: 'Live', dateLabel: 'Today' };
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(rawDate)
+    ? rawDate.replace(' ', 'T') + 'Z'
+    : rawDate;
+  const parsed = new Date(normalized);
+  if (Number.isNaN(parsed.getTime())) {
+    return { timeLabel: rawDate, dateLabel: 'Today' };
+  }
+  return {
+    timeLabel: parsed.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    dateLabel: parsed.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })
+  };
+}
+
 function normalizeAnyLivePayloadToItems(payload: unknown): CricApiScoreItem[] {
   if (!payload || typeof payload !== 'object') return [];
   const p = payload as Record<string, unknown>;
@@ -286,27 +319,68 @@ function normalizeAnyLivePayloadToItems(payload: unknown): CricApiScoreItem[] {
       const teama = (it.teama as Record<string, unknown>) || {};
       const teamb = (it.teamb as Record<string, unknown>) || {};
       const comp = (it.competition as Record<string, unknown>) || {};
+      const venueObj = (it.venue as Record<string, unknown>) || {};
       const statusNum = Number(it.status);
-      const ms = statusNum === 3 ? 'live' : statusNum === 2 ? 'result' : 'fixture';
-      const t1Score = teama.scores_full || teama.scores || '';
-      const t2Score = teamb.scores_full || teamb.scores || '';
+      // EntitySport status codes: 1 = Scheduled/Upcoming, 2 = Completed, 3 = Live, 4 = Cancelled
+      const ms =
+        statusNum === 3
+          ? 'live'
+          : statusNum === 1
+            ? 'fixture'
+            : 'result';
+
+      const formatEsScore = (team: Record<string, unknown>) => {
+        if (typeof team.scores_full === 'string' && team.scores_full.trim()) {
+          return team.scores_full.trim();
+        }
+        const sc = typeof team.scores === 'string' ? team.scores.trim() : '';
+        const ov = team.overs !== undefined && String(team.overs).trim() ? String(team.overs).trim() : '';
+        if (!sc) return '';
+        return ov ? `${sc} (${ov} ov)` : sc;
+      };
+
+      const t1Score = formatEsScore(teama);
+      const t2Score = formatEsScore(teamb);
+      const venueParts = [
+        typeof venueObj.name === 'string' ? venueObj.name.trim() : '',
+        typeof venueObj.location === 'string' ? venueObj.location.trim() : ''
+      ].filter(Boolean);
+      const venueStr = venueParts.join(', ');
+
       const tossObj = it.toss as Record<string, unknown> | undefined;
+      const tossWinnerName =
+        tossObj?.winner && String(tossObj.winner) === String(teama.team_id)
+          ? String(teama.name || teama.short_name || '')
+          : tossObj?.winner && String(tossObj.winner) === String(teamb.team_id)
+            ? String(teamb.name || teamb.short_name || '')
+            : typeof tossObj?.winner === 'string'
+              ? tossObj.winner
+              : '';
       const esTossText =
         typeof tossObj?.text === 'string' && tossObj.text.trim()
           ? tossObj.text.trim()
-          : tossObj?.winner
-            ? `${String(tossObj.winner)} won the toss and elected to ${String(tossObj.decision || 'bat')}`
+          : tossWinnerName
+            ? `${tossWinnerName} won the toss and elected to ${Number(tossObj?.decision) === 2 ? 'bowl' : 'bat'}`
             : undefined;
+
+      const seriesTitle = String(comp.title || it.title || 'International Cricket');
+      const subLabel = String(it.subtitle || it.match_number || it.format_str || '').trim();
+      const matchNum = subLabel && !seriesTitle.includes(subLabel)
+        ? `${seriesTitle} • ${subLabel}`
+        : seriesTitle;
+
       return {
         id: String(it.match_id || `entity-${idx}`),
         ms,
-        matchType: String(it.format_str || 'T20I'),
-        status: String(it.status_note || it.result || ''),
+        matchType: String(it.format_str || comp.match_format || 'T20I'),
+        status: String(it.status_note || it.result || it.status_str || (statusNum === 3 ? 'Live' : statusNum === 1 ? 'Upcoming' : '')),
         t1: `${teama.name || 'Team A'} [${teama.short_name || 'TMA'}]`,
         t2: `${teamb.name || 'Team B'} [${teamb.short_name || 'TMB'}]`,
-        t1s: String(t1Score || ''),
-        t2s: String(t2Score || ''),
-        series: String(comp.title || it.title || 'International Cricket'),
+        t1s: t1Score,
+        t2s: t2Score,
+        series: seriesTitle,
+        matchNum,
+        venue: venueStr || undefined,
         dateTimeGMT: typeof it.date_start === 'string' ? it.date_start : undefined,
         toss: esTossText
       };
@@ -433,6 +507,8 @@ export function mapCricApiPayloadToMatches(
         ...existingMatch,
         status: (item.ms || item.matchStarted !== undefined) ? apiStatus : existingMatch.status,
         statusText: nextStatusText,
+        venue: item.venue || existingMatch.venue,
+        matchNum: item.matchNum || existingMatch.matchNum,
         toss: resolvedExistingToss,
         statusColor:
           apiStatus === 'completed'
@@ -496,21 +572,21 @@ export function mapCricApiPayloadToMatches(
       format
     );
 
+    const parsedDate = parseEntityDate(item.dateTimeGMT);
+
     return {
       ...baseTemplate,
-      id: item.id || `cricapi-${idx}`,
+      id: item.id || `entity-${idx}`,
       title: `${t1Name} vs ${t2Name}`,
       series: item.series || 'International Cricket',
       format,
       status: apiStatus,
-      matchNum: (item.matchType || 'MATCH').toUpperCase(),
-      venue: item.series || 'International Stadium',
-      startTime: item.dateTimeGMT
-        ? new Date(item.dateTimeGMT).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-        : 'Live',
+      matchNum: item.matchNum || (item.matchType || 'MATCH').toUpperCase(),
+      venue: item.venue || item.series || 'International Stadium',
+      startTime: apiStatus === 'live' ? 'Live' : parsedDate.timeLabel,
       statusText: nextStatusText,
       toss: resolvedNewToss,
-      statusColor: isLive ? 'text-[#dc2626]' : 'text-[#009270]',
+      statusColor: isLive ? 'text-[#dc2626]' : isUpcoming ? 'text-[#009270]' : 'text-[#059669]',
       crr,
       rrr,
       target,
@@ -530,14 +606,46 @@ export function mapCricApiPayloadToMatches(
         score: parsed2.score,
         overs: parsed2.overs,
         wickets: parsed2.wickets ?? undefined
+      },
+      scorecard: {
+        team1Innings: {
+          teamName: `${t1Name} Innings`,
+          total: parsed1.score,
+          overs: parsed1.overs,
+          batting: [],
+          bowling: [],
+          extras: '0'
+        },
+        ...(parsed2.score !== 'Yet to Bat'
+          ? {
+              team2Innings: {
+                teamName: `${t2Name} Innings`,
+                total: parsed2.score,
+                overs: parsed2.overs,
+                batting: [],
+                bowling: [],
+                extras: '0'
+              }
+            }
+          : {})
+      },
+      matchInfo: {
+        ...baseTemplate.matchInfo,
+        date: parsedDate.dateLabel,
+        time: parsedDate.timeLabel
       }
     };
   });
 
-  const combinedMatches = [
-    ...mappedApiMatches,
-    ...MATCHES_DATA.filter((mock) => !mappedApiMatches.some((apiM) => apiM.id === mock.id)).slice(0, 3)
-  ];
+  const apiHasUpcoming = mappedApiMatches.some((m) => m.status === 'upcoming');
+  // Never keep mock 'live' matches once API responds; only include mock upcoming matches when API has none
+  const supplementaryUpcoming = apiHasUpcoming
+    ? []
+    : MATCHES_DATA.filter(
+        (mock) => mock.status === 'upcoming' && !mappedApiMatches.some((apiM) => apiM.id === mock.id)
+      ).slice(0, 3);
+
+  const combinedMatches = [...mappedApiMatches, ...supplementaryUpcoming];
 
   return {
     matches: combinedMatches,
@@ -553,39 +661,101 @@ export async function fetchMatchDetailsFromApi(
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 5000);
     const response = await fetch(`/api/cricket/match/${encodeURIComponent(matchId)}`, {
-      signal: controller.signal
+      signal: controller.signal,
+      headers: getTurnstileAuthHeaders()
     });
     clearTimeout(timeoutId);
     if (!response.ok) return null;
 
     const bundle = await response.json();
 
-    // Handle EntitySports /matches/:id/live
-    if (bundle?.provider === 'entitysports' && bundle?.entityLive?.response) {
-      const live = bundle.entityLive.response;
-      const batsmen = Array.isArray(live.batsmen)
-        ? live.batsmen.map((b: Record<string, unknown>, i: number) => ({
-            name: String(b.name || 'Batter'),
-            runs: Number(b.runs || 0),
-            balls: Number(b.balls_faced || 0),
-            fours: Number(b.fours || 0),
-            sixes: Number(b.sixes || 0),
-            strikeRate: Number(b.strike_rate || 0),
-            isStriker: i === 0
-          }))
-        : existingMatch.activeBatsmen;
+    // Handle EntitySports /matches/:id/scorecard + /matches/:id/live
+    if (bundle?.provider === 'entitysports' && (bundle?.entityScorecard?.response || bundle?.entityLive?.response)) {
+      const sc = (bundle?.entityScorecard?.response || {}) as Record<string, unknown>;
+      const live = (bundle?.entityLive?.response || {}) as Record<string, unknown>;
 
-      const bowlers = Array.isArray(live.bowlers)
-        ? live.bowlers.map((bw: Record<string, unknown>, i: number) => ({
-            name: String(bw.name || 'Bowler'),
-            overs: String(bw.overs || '0.0'),
-            maidens: Number(bw.maidens || 0),
-            runs: Number(bw.runs_conceded || 0),
-            wickets: Number(bw.wickets || 0),
-            economy: Number(bw.econ || 0),
-            isBowlingNow: i === 0
-          }))
-        : existingMatch.activeBowlers;
+      const mapEsBatsman = (b: Record<string, unknown>, i: number) => ({
+        name: String(b.name || 'Batter'),
+        runs: Number(b.runs || 0),
+        balls: Number(b.balls_faced || 0),
+        fours: Number(b.fours || 0),
+        sixes: Number(b.sixes || 0),
+        strikeRate: Number(b.strike_rate || 0),
+        isStriker: String(b.batting) === 'true' ? true : i === 0 && !b.how_out,
+        outDesc: typeof b.how_out === 'string' && b.how_out.trim() ? b.how_out.trim() : undefined
+      });
+
+      const mapEsBowler = (bw: Record<string, unknown>, i: number) => ({
+        name: String(bw.name || 'Bowler'),
+        overs: String(bw.overs || '0.0'),
+        maidens: Number(bw.maidens || 0),
+        runs: Number(bw.runs_conceded || 0),
+        wickets: Number(bw.wickets || 0),
+        economy: Number(bw.econ || 0),
+        isBowlingNow: String(bw.bowling) === 'true' || i === 0
+      });
+
+      const inningsArr = Array.isArray(sc.innings) ? (sc.innings as Array<Record<string, unknown>>) : [];
+      const mapEsInning = (inn: Record<string, unknown> | undefined) => {
+        if (!inn) return undefined;
+        const eq = (inn.equations as Record<string, unknown>) || {};
+        const ex = (inn.extra_runs as Record<string, unknown>) || {};
+        const bats = Array.isArray(inn.batsmen)
+          ? (inn.batsmen as Array<Record<string, unknown>>).map(mapEsBatsman)
+          : [];
+        const bowls = Array.isArray(inn.bowlers)
+          ? (inn.bowlers as Array<Record<string, unknown>>).map(mapEsBowler)
+          : [];
+        const extrasText = `${Number(ex.total || 0)} (b ${Number(ex.byes || 0)}, lb ${Number(ex.legbyes || 0)}, w ${Number(ex.wides || 0)}, nb ${Number(ex.noballs || 0)})`;
+        const totalStr =
+          typeof inn.scores_full === 'string' && inn.scores_full.trim()
+            ? inn.scores_full.trim()
+            : eq.runs !== undefined
+              ? `${eq.runs}/${eq.wickets ?? 0} (${eq.overs ?? '0.0'} ov)`
+              : '0/0';
+        return {
+          teamName: String(inn.name || 'Innings'),
+          total: totalStr,
+          overs: String(eq.overs || '0.0'),
+          batting: bats,
+          bowling: bowls,
+          extras: extrasText
+        };
+      };
+
+      const mappedInn1 = mapEsInning(inningsArr[0]);
+      const mappedInn2 = mapEsInning(inningsArr[1]);
+      const nextScorecard = mappedInn1
+        ? {
+            team1Innings: mappedInn1,
+            ...(mappedInn2 ? { team2Innings: mappedInn2 } : {})
+          }
+        : existingMatch.scorecard;
+
+      const latestInning = inningsArr[inningsArr.length - 1];
+      const scActiveBatters = Array.isArray(latestInning?.batsmen)
+        ? (latestInning.batsmen as Array<Record<string, unknown>>)
+            .filter((b) => String(b.batting) === 'true' || /not out/i.test(String(b.how_out || '')))
+            .slice(0, 2)
+            .map(mapEsBatsman)
+        : [];
+      const scActiveBowlers = Array.isArray(latestInning?.bowlers)
+        ? (latestInning.bowlers as Array<Record<string, unknown>>).slice(0, 2).map(mapEsBowler)
+        : [];
+
+      const batsmen =
+        Array.isArray(live.batsmen) && live.batsmen.length > 0
+          ? (live.batsmen as Array<Record<string, unknown>>).map(mapEsBatsman)
+          : scActiveBatters.length > 0
+            ? scActiveBatters
+            : existingMatch.activeBatsmen;
+
+      const bowlers =
+        Array.isArray(live.bowlers) && live.bowlers.length > 0
+          ? (live.bowlers as Array<Record<string, unknown>>).map(mapEsBowler)
+          : scActiveBowlers.length > 0
+            ? scActiveBowlers
+            : existingMatch.activeBowlers;
 
       const commentaries = Array.isArray(live.commentaries)
         ? live.commentaries.slice(0, 20).map((c: Record<string, unknown>, idx: number) => {
@@ -628,29 +798,82 @@ export async function fetchMatchDetailsFromApi(
               : 'normal') as CricketMatch['recentBalls'][number]['type']
       }));
 
-      const t1Prob = Number(live.win_probability?.teama);
+      const liveWinProb = live.win_probability as Record<string, unknown> | undefined;
+      const t1Prob = Number(liveWinProb?.teama);
       const winProbability =
         Number.isFinite(t1Prob) && t1Prob > 0
           ? { team1: Math.round(t1Prob), team2: 100 - Math.round(t1Prob) }
           : existingMatch.winProbability;
 
-      const esTossObj = live.toss as Record<string, unknown> | undefined;
+      const esTossObj = (sc.toss || live.toss) as Record<string, unknown> | undefined;
       const esTossText =
         typeof esTossObj?.text === 'string' && esTossObj.text.trim()
           ? esTossObj.text.trim()
-          : esTossObj?.winner
-            ? `${String(esTossObj.winner)} won the toss and elected to ${String(esTossObj.decision || 'bat')}`
+          : esTossObj?.winner && typeof esTossObj.winner === 'string'
+            ? `${esTossObj.winner} won the toss and elected to ${String(esTossObj.decision || 'bat')}`
             : existingMatch.toss;
+
+      const scVenue = sc.venue as Record<string, unknown> | undefined;
+      const venueFull = [
+        typeof scVenue?.name === 'string' ? scVenue.name.trim() : '',
+        typeof scVenue?.location === 'string' ? scVenue.location.trim() : ''
+      ]
+        .filter(Boolean)
+        .join(', ');
+
+      const scTeama = sc.teama as Record<string, unknown> | undefined;
+      const scTeamb = sc.teamb as Record<string, unknown> | undefined;
+      const parsedSc1 = scTeama
+        ? parseApiScoreString(
+            String(scTeama.scores_full || scTeama.scores || ''),
+            existingMatch.team1.score,
+            String(scTeama.overs || existingMatch.team1.overs)
+          )
+        : null;
+      const parsedSc2 = scTeamb
+        ? parseApiScoreString(
+            String(scTeamb.scores_full || scTeamb.scores || ''),
+            existingMatch.team2.score,
+            String(scTeamb.overs || existingMatch.team2.overs)
+          )
+        : null;
+
+      const latestEq = (latestInning?.equations as Record<string, unknown>) || {};
+      const nextCrr = latestEq.runrate ? String(latestEq.runrate) : existingMatch.crr;
 
       return {
         ...existingMatch,
+        venue: venueFull || existingMatch.venue,
         toss: esTossText,
-        statusText: String(live.status_note || existingMatch.statusText),
+        statusText: String(sc.status_note || live.status_note || existingMatch.statusText),
+        crr: nextCrr,
+        team1: parsedSc1
+          ? {
+              ...existingMatch.team1,
+              score: parsedSc1.score,
+              overs: parsedSc1.overs,
+              wickets: parsedSc1.wickets ?? existingMatch.team1.wickets
+            }
+          : existingMatch.team1,
+        team2: parsedSc2
+          ? {
+              ...existingMatch.team2,
+              score: parsedSc2.score,
+              overs: parsedSc2.overs,
+              wickets: parsedSc2.wickets ?? existingMatch.team2.wickets
+            }
+          : existingMatch.team2,
+        scorecard: nextScorecard,
         activeBatsmen: batsmen.length > 0 ? batsmen : existingMatch.activeBatsmen,
         activeBowlers: bowlers.length > 0 ? bowlers : existingMatch.activeBowlers,
         commentary: commentaries.length > 0 ? commentaries : existingMatch.commentary,
         recentBalls: recentBalls.length > 0 ? recentBalls : existingMatch.recentBalls,
-        winProbability
+        winProbability,
+        matchInfo: {
+          ...existingMatch.matchInfo,
+          umpires: typeof sc.umpires === 'string' && sc.umpires ? sc.umpires : existingMatch.matchInfo.umpires,
+          referee: typeof sc.referee === 'string' && sc.referee ? sc.referee : existingMatch.matchInfo.referee
+        }
       };
     }
 
@@ -764,6 +987,7 @@ export async function fetchLiveScoreFromCricApi(currentMatches: CricketMatch[]):
   matches: CricketMatch[];
   source: 'api' | 'fallback';
   lastUpdated: string;
+  requiresTurnstile?: boolean;
 }> {
   const nowLabel = new Date().toLocaleTimeString([], {
     hour: '2-digit',
@@ -776,8 +1000,25 @@ export async function fetchLiveScoreFromCricApi(currentMatches: CricketMatch[]):
     const timeoutId = setTimeout(() => controller.abort(), 5000);
 
     // Always call server-side proxy so API key stays private on server.ts
-    const response = await fetch('/api/cricket/live', { signal: controller.signal });
+    const response = await fetch('/api/cricket/live', {
+      signal: controller.signal,
+      headers: getTurnstileAuthHeaders()
+    });
     clearTimeout(timeoutId);
+
+    if (response.status === 403) {
+      const errBody = (await response.json().catch(() => null)) as {
+        requiresTurnstile?: boolean;
+      } | null;
+      if (errBody?.requiresTurnstile) {
+        return {
+          matches: currentMatches.length > 0 ? currentMatches : MATCHES_DATA,
+          source: 'fallback',
+          lastUpdated: nowLabel,
+          requiresTurnstile: true
+        };
+      }
+    }
 
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);

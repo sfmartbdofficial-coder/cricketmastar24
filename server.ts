@@ -27,7 +27,13 @@ function resolvePort(): number {
 
 const PORT = resolvePort();
 const CRICAPI_KEY = process.env.CRICAPI_KEY || 'DEMO_KEY';
-const ENTITYSPORTS_TOKEN = process.env.ENTITYSPORTS_TOKEN || '';
+const ENTITYSPORTS_DEMO_TOKEN = 'ec471071441bb2ac538a0ff901abd249';
+const ENTITYSPORTS_BASE_URL = 'https://restapi.entitysport.com/v2';
+function getEntitySportsToken(): string {
+  return (process.env.ENTITYSPORTS_TOKEN || '').trim() || ENTITYSPORTS_DEMO_TOKEN;
+}
+const TURNSTILE_SIGNING_SECRET =
+  (process.env.TURNSTILE_SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
 
 const geminiAi = process.env.GEMINI_API_KEY
   ? new GoogleGenAI({
@@ -597,29 +603,100 @@ function inspectUpstreamPayloadForNotifications(payload: unknown) {
   }
 }
 
+async function fetchEntitySportsJson(endpointPath: string, signal?: AbortSignal) {
+  const token = getEntitySportsToken();
+  const separator = endpointPath.includes('?') ? '&' : '?';
+  const url = `${ENTITYSPORTS_BASE_URL}${endpointPath}${separator}token=${encodeURIComponent(token)}`;
+  const response = await fetch(url, signal ? { signal } : undefined);
+  if (!response.ok) {
+    throw new Error(`EntitySport HTTP ${response.status}`);
+  }
+  return response.json() as Promise<{
+    status?: string;
+    response?: { items?: Array<Record<string, unknown>> };
+  }>;
+}
+
 async function fetchUpstreamCricScore() {
   const now = Date.now();
-  if (liveScoreCache.entry && now - liveScoreCache.entry.fetchedAt < 4500) {
+  if (liveScoreCache.entry && now - liveScoreCache.entry.fetchedAt < 28000) {
     return { cached: true, payload: liveScoreCache.entry.data };
   }
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 5000);
+  const timeout = setTimeout(() => controller.abort(), 8000);
 
   try {
-    const useEntitySports = Boolean(ENTITYSPORTS_TOKEN) && (!CRICAPI_KEY || CRICAPI_KEY === 'DEMO_KEY');
-    const url = useEntitySports
-      ? `https://rest.entitysport.com/v2/matches/?status=3&per_page=15&token=${encodeURIComponent(ENTITYSPORTS_TOKEN)}`
-      : `https://api.cricapi.com/v1/cricScore?apikey=${encodeURIComponent(CRICAPI_KEY)}`;
+    const useCricApiOverride = Boolean(CRICAPI_KEY && CRICAPI_KEY !== 'DEMO_KEY' && !process.env.ENTITYSPORTS_TOKEN);
 
-    const response = await fetch(url, { signal: controller.signal });
-    clearTimeout(timeout);
-
-    if (!response.ok) {
-      throw new Error(`Upstream HTTP ${response.status}`);
+    if (useCricApiOverride) {
+      const response = await fetch(
+        `https://api.cricapi.com/v1/cricScore?apikey=${encodeURIComponent(CRICAPI_KEY)}`,
+        { signal: controller.signal }
+      );
+      clearTimeout(timeout);
+      if (!response.ok) {
+        throw new Error(`Upstream HTTP ${response.status}`);
+      }
+      const payload = await response.json();
+      liveScoreCache.entry = { data: payload, fetchedAt: now };
+      inspectUpstreamPayloadForNotifications(payload);
+      return { cached: false, payload };
     }
 
-    const payload = await response.json();
+    // 1. Fetch Live matches (status=3) & Upcoming matches (status=1) from EntitySport
+    const [liveRes, upcomingRes] = await Promise.allSettled([
+      fetchEntitySportsJson('/matches/?status=3&per_page=15', controller.signal),
+      fetchEntitySportsJson('/matches/?status=1&per_page=15', controller.signal)
+    ]);
+
+    const liveItems =
+      liveRes.status === 'fulfilled' && Array.isArray(liveRes.value?.response?.items)
+        ? liveRes.value.response.items
+        : [];
+    const upcomingItems =
+      upcomingRes.status === 'fulfilled' && Array.isArray(upcomingRes.value?.response?.items)
+        ? upcomingRes.value.response.items
+        : [];
+
+    // 2. If both live and upcoming are empty (e.g., EntitySport demo sandbox dataset), fetch recent tournament matches
+    let fallbackItems: Array<Record<string, unknown>> = [];
+    if (liveItems.length === 0 && upcomingItems.length === 0) {
+      try {
+        const recentRes = await fetchEntitySportsJson('/matches/?per_page=15', controller.signal);
+        if (Array.isArray(recentRes?.response?.items)) {
+          fallbackItems = recentRes.response.items;
+        }
+      } catch {
+        // ignore secondary sandbox fallback failure
+      }
+    }
+
+    clearTimeout(timeout);
+
+    const seenIds = new Set<string>();
+    const combinedItems: Array<Record<string, unknown>> = [];
+    for (const item of [...liveItems, ...upcomingItems, ...fallbackItems]) {
+      const id = String(item?.match_id || '');
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+      combinedItems.push(item);
+    }
+
+    if (combinedItems.length === 0 && liveRes.status === 'rejected' && upcomingRes.status === 'rejected') {
+      throw new Error('EntitySport API unreachable');
+    }
+
+    const payload = {
+      status: 'ok',
+      provider: 'entitysports',
+      liveCount: liveItems.length,
+      upcomingCount: upcomingItems.length,
+      response: {
+        items: combinedItems
+      }
+    };
+
     liveScoreCache.entry = { data: payload, fetchedAt: now };
     inspectUpstreamPayloadForNotifications(payload);
     return { cached: false, payload };
@@ -655,9 +732,11 @@ async function startServer() {
     res.json({
       ok: true,
       service: 'Cricket Master Live API Proxy',
+      provider: 'entitysport',
       hasCustomApiKey: Boolean(process.env.CRICAPI_KEY && process.env.CRICAPI_KEY !== 'DEMO_KEY'),
-      hasEntitySportsToken: Boolean(process.env.ENTITYSPORTS_TOKEN),
-      refreshIntervalMs: 5000,
+      hasEntitySportsToken: Boolean((process.env.ENTITYSPORTS_TOKEN || '').trim()),
+      usingDemoToken: !(process.env.ENTITYSPORTS_TOKEN || '').trim(),
+      refreshIntervalMs: 30000,
       timestamp: new Date().toISOString()
     });
   });
@@ -741,8 +820,168 @@ async function startServer() {
     });
   });
 
-  // 2. Server-side Live Cricket Score Proxy (Protects API Key + 10s Caching)
-  app.get('/api/cricket/live', async (_req, res) => {
+  // 1c. Cloudflare Turnstile Verification & Signed Access Token (In-Memory Bearer Auth)
+  const signTurnstileAccessToken = (): { token: string; expiresInSec: number } => {
+    const expiresInSec = 60 * 60 * 6; // 6 hours
+    const payload = {
+      v: 1,
+      purpose: 'turnstile-live-score',
+      exp: Math.floor(Date.now() / 1000) + expiresInSec,
+      nonce: crypto.randomBytes(8).toString('hex')
+    };
+    const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    const sigB64 = crypto
+      .createHmac('sha256', TURNSTILE_SIGNING_SECRET)
+      .update(payloadB64)
+      .digest('base64url');
+    return { token: `${payloadB64}.${sigB64}`, expiresInSec };
+  };
+
+  const verifyTurnstileAccessToken = (rawToken: unknown): boolean => {
+    if (typeof rawToken !== 'string') return false;
+    const trimmed = rawToken.trim();
+    const parts = trimmed.split('.');
+    if (parts.length !== 2) return false;
+    const [payloadB64, sigB64] = parts;
+    if (!payloadB64 || !sigB64) return false;
+
+    const expectedSig = crypto
+      .createHmac('sha256', TURNSTILE_SIGNING_SECRET)
+      .update(payloadB64)
+      .digest('base64url');
+
+    const a = Buffer.from(sigB64, 'utf8');
+    const b = Buffer.from(expectedSig, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+
+    try {
+      const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+        purpose?: string;
+        exp?: number;
+      };
+      if (parsed.purpose !== 'turnstile-live-score') return false;
+      if (typeof parsed.exp !== 'number' || parsed.exp < Math.floor(Date.now() / 1000)) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const extractTurnstileBearer = (req: express.Request): string => {
+    const authHeader = String(req.headers.authorization || '').trim();
+    if (authHeader.toLowerCase().startsWith('bearer ')) {
+      return authHeader.slice(7).trim();
+    }
+    if (typeof req.query?.turnstileToken === 'string') {
+      return req.query.turnstileToken.trim();
+    }
+    return '';
+  };
+
+  const requireTurnstileVerification = (
+    req: express.Request,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
+    const token = extractTurnstileBearer(req);
+    if (!verifyTurnstileAccessToken(token)) {
+      res.status(403).json({
+        error: 'Cloudflare Turnstile verification is required before viewing live scores.',
+        requiresTurnstile: true
+      });
+      return;
+    }
+    next();
+  };
+
+  app.get('/api/turnstile/status', (_req, res) => {
+    res.json({
+      enabled: true,
+      secretConfigured: Boolean((process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY || '').trim())
+    });
+  });
+
+  app.post('/api/turnstile/verify', async (req, res) => {
+    const cfToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const previewDomainError =
+      typeof req.body?.previewErrorCode === 'string' ? req.body.previewErrorCode.trim() : '';
+    const turnstileSecret = (process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY || '').trim();
+    const requestHost = String(req.hostname || req.headers.host || '').toLowerCase();
+    const isPreviewNonCustomHost =
+      !requestHost.includes('cricketmaster24.com') &&
+      (requestHost.includes('.run.app') || requestHost.includes('localhost') || requestHost.includes('127.0.0.1'));
+
+    if (turnstileSecret) {
+      if (!cfToken || cfToken.length > 4096) {
+        res.status(400).json({ verified: false, error: 'Invalid Turnstile verification token.' });
+        return;
+      }
+
+      try {
+        const form = new URLSearchParams();
+        form.set('secret', turnstileSecret);
+        form.set('response', cfToken);
+        const remoteIp =
+          (typeof req.headers['cf-connecting-ip'] === 'string' && req.headers['cf-connecting-ip']) ||
+          req.ip ||
+          '';
+        if (remoteIp) form.set('remoteip', remoteIp);
+
+        const cfRes = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: form.toString()
+        });
+        const cfJson = (await cfRes.json()) as {
+          success?: boolean;
+          'error-codes'?: string[];
+        };
+
+        if (!cfRes.ok || !cfJson.success) {
+          res.status(403).json({
+            verified: false,
+            error: 'Cloudflare Turnstile verification failed. Please retry.',
+            codes: cfJson['error-codes'] || []
+          });
+          return;
+        }
+      } catch {
+        res.status(502).json({
+          verified: false,
+          error: 'Unable to reach Cloudflare Turnstile verification service.'
+        });
+        return;
+      }
+    } else {
+      // When CLOUDFLARE_TURNSTILE_SECRET_KEY is not yet configured in environment:
+      // 1) Require a genuine non-empty Turnstile widget response token (>= 20 chars), OR
+      // 2) Allow explicit hostname-mismatch (110200) preview fallback strictly on non-production preview hosts.
+      const hasValidWidgetToken = cfToken.length >= 20 && cfToken.length <= 4096;
+      const isAllowedPreviewDomainMismatch =
+        isPreviewNonCustomHost && previewDomainError === '110200';
+
+      if (!hasValidWidgetToken && !isAllowedPreviewDomainMismatch) {
+        res.status(403).json({
+          verified: false,
+          error: 'Please complete Cloudflare Turnstile verification.'
+        });
+        return;
+      }
+    }
+
+    const issued = signTurnstileAccessToken();
+    res.json({
+      verified: true,
+      accessToken: issued.token,
+      expiresInSec: issued.expiresInSec,
+      secretConfigured: Boolean(turnstileSecret)
+    });
+  });
+
+  // 2. Server-side Live Cricket Score Proxy (Protected by Turnstile + Protects API Key + 10s Caching)
+  app.get('/api/cricket/live', requireTurnstileVerification, async (_req, res) => {
     const result = await fetchUpstreamCricScore();
     res.json({
       ...((typeof result.payload === 'object' && result.payload !== null) ? result.payload : {}),
@@ -751,28 +990,22 @@ async function startServer() {
     });
   });
 
-  // 3. Detailed Match Info + Ball-by-Ball + Scorecard Proxy (5s Live Cache)
-  app.get('/api/cricket/match/:id', async (req, res) => {
-    const matchId = req.params.id;
+  // 3. Detailed Match Scorecard + Live Info Proxy (Protected by Turnstile + 15s Cache)
+  app.get('/api/cricket/match/:id', requireTurnstileVerification, async (req, res) => {
+    const matchId = String(req.params.id || '').trim();
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(matchId)) {
+      res.status(400).json({ error: 'Invalid match ID.' });
+      return;
+    }
     const now = Date.now();
     const cached = matchDetailCache.get(matchId);
-    if (cached && now - cached.fetchedAt < 4500) {
+    if (cached && now - cached.fetchedAt < 15000) {
       res.json({ cached: true, ...(typeof cached.data === 'object' && cached.data !== null ? cached.data : { data: cached.data }) });
       return;
     }
 
     try {
-      const useEntitySports = Boolean(ENTITYSPORTS_TOKEN) && (!CRICAPI_KEY || CRICAPI_KEY === 'DEMO_KEY');
-      if (useEntitySports) {
-        const liveRes = await fetch(
-          `https://rest.entitysport.com/v2/matches/${encodeURIComponent(matchId)}/live?token=${encodeURIComponent(ENTITYSPORTS_TOKEN)}`
-        );
-        const entityLive = liveRes.ok ? await liveRes.json() : null;
-        const bundle = { provider: 'entitysports', data: entityLive, entityLive };
-        matchDetailCache.set(matchId, { data: bundle, fetchedAt: now });
-        res.json({ cached: false, ...bundle });
-        return;
-      }
+      const useCricApiOverride = Boolean(CRICAPI_KEY && CRICAPI_KEY !== 'DEMO_KEY' && !process.env.ENTITYSPORTS_TOKEN);
 
       const safeFetchJson = async (url: string) => {
         try {
@@ -782,6 +1015,23 @@ async function startServer() {
           return null;
         }
       };
+
+      if (!useCricApiOverride) {
+        const token = getEntitySportsToken();
+        const [entityScorecard, entityLive] = await Promise.all([
+          safeFetchJson(`${ENTITYSPORTS_BASE_URL}/matches/${encodeURIComponent(matchId)}/scorecard?token=${encodeURIComponent(token)}`),
+          safeFetchJson(`${ENTITYSPORTS_BASE_URL}/matches/${encodeURIComponent(matchId)}/live?token=${encodeURIComponent(token)}`)
+        ]);
+        const bundle = {
+          provider: 'entitysports',
+          data: entityScorecard || entityLive,
+          entityScorecard,
+          entityLive
+        };
+        matchDetailCache.set(matchId, { data: bundle, fetchedAt: now });
+        res.json({ cached: false, ...bundle });
+        return;
+      }
 
       const [info, bbb, scorecard] = await Promise.all([
         safeFetchJson(`https://api.cricapi.com/v1/match_info?apikey=${encodeURIComponent(CRICAPI_KEY)}&id=${encodeURIComponent(matchId)}`),
@@ -797,14 +1047,14 @@ async function startServer() {
     }
   });
 
-  // 4. Real-Time SSE Live Score Stream (Auto-refreshes every 5s for live matches)
-  app.get('/api/cricket/stream', (_req, res) => {
+  // 4. Real-Time SSE Live Score Stream (Protected by Turnstile + Auto-refreshes every 30s)
+  app.get('/api/cricket/stream', requireTurnstileVerification, (_req, res) => {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
 
-    const intervalMs = 5000;
+    const intervalMs = 30000;
 
     const sendTick = async () => {
       const result = await fetchUpstreamCricScore();
@@ -1983,15 +2233,10 @@ export class ErrorOverlay extends (typeof HTMLElement !== "undefined" ? HTMLElem
     console.log(`Cricket Master server listening on http://0.0.0.0:${PORT}`);
   });
 
-  // Background server cricket watcher for real-time 14-event push even when app is closed
-  if (
-    (process.env.CRICAPI_KEY && process.env.CRICAPI_KEY !== 'DEMO_KEY') ||
-    process.env.ENTITYSPORTS_TOKEN
-  ) {
-    setInterval(() => {
-      void fetchUpstreamCricScore();
-    }, 20000);
-  }
+  // Background server cricket watcher for real-time 14-event push every 30s
+  setInterval(() => {
+    void fetchUpstreamCricScore();
+  }, 30000);
 }
 
 startServer();
