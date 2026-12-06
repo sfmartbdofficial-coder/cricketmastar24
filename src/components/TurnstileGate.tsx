@@ -47,8 +47,12 @@ export const TurnstileGate: React.FC<TurnstileGateProps> = ({ isDarkMode = false
 
   useEffect(() => {
     fetch('/api/turnstile/status')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { secretConfigured?: boolean } | null) => {
+      .then(async (r) => {
+        const ct = r.headers.get('content-type') || '';
+        if (!r.ok || !ct.includes('application/json')) return null;
+        return (await r.json()) as { secretConfigured?: boolean };
+      })
+      .then((data) => {
         if (typeof data?.secretConfigured === 'boolean') {
           setSecretConfigured(data.secretConfigured);
         }
@@ -72,17 +76,48 @@ export const TurnstileGate: React.FC<TurnstileGateProps> = ({ isDarkMode = false
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ token: cfToken })
         });
-        const data = (await res.json()) as {
+        const rawText = await res.text();
+        type TurnstileVerifyResponse = {
           verified?: boolean;
           accessToken?: string;
           error?: string;
+          codes?: string[];
         };
-        if (res.ok && data.verified && data.accessToken) {
+        let data: TurnstileVerifyResponse | null = null;
+        if (rawText) {
+          try {
+            data = JSON.parse(rawText) as TurnstileVerifyResponse;
+          } catch {
+            data = null;
+          }
+        }
+
+        if (res.ok && data?.verified && data?.accessToken) {
           onVerifiedRef.current(data.accessToken);
           return;
         }
+
         setStatus('error');
-        setErrorMessage(data.error || 'ভেরিফিকেশন ব্যর্থ হয়েছে। আবার চেষ্টা করুন।');
+        if (!data) {
+          if (res.status === 405 || res.status === 404) {
+            setErrorMessage(
+              `ভেরিফিকেশন সার্ভার API (/api/turnstile/verify) চালু নেই (HTTP ${res.status})। সাইটটি Node.js সার্ভারে হোস্ট/সংযুক্ত আছে কিনা যাচাই করুন।`
+            );
+          } else {
+            setErrorMessage(
+              `সার্ভার থেকে সঠিক উত্তর পাওয়া যায়নি (HTTP ${res.status})। আবার চেষ্টা করুন।`
+            );
+          }
+          return;
+        }
+
+        const codeSuffix =
+          Array.isArray(data.codes) && data.codes.length > 0
+            ? ` (${data.codes.join(', ')})`
+            : '';
+        setErrorMessage(
+          (data.error || 'ভেরিফিকেশন ব্যর্থ হয়েছে। আবার চেষ্টা করুন।') + codeSuffix
+        );
       } catch {
         setStatus('error');
         setErrorMessage('ইন্টারনেট বা সার্ভারের সাথে সংযোগ পাওয়া যায়নি। আবার চেষ্টা করুন।');
@@ -203,17 +238,26 @@ export const TurnstileGate: React.FC<TurnstileGateProps> = ({ isDarkMode = false
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ previewErrorCode: '110200' })
       });
-      const data = (await res.json()) as {
+      const rawText = await res.text();
+      type TurnstilePreviewResponse = {
         verified?: boolean;
         accessToken?: string;
         error?: string;
       };
-      if (res.ok && data.verified && data.accessToken) {
+      let data: TurnstilePreviewResponse | null = null;
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText) as TurnstilePreviewResponse;
+        } catch {
+          data = null;
+        }
+      }
+      if (res.ok && data?.verified && data?.accessToken) {
         onVerifiedRef.current(data.accessToken);
         return;
       }
       setStatus('error');
-      setErrorMessage(data.error || 'ভেরিফিকেশন সম্পন্ন করা যায়নি।');
+      setErrorMessage(data?.error || `ভেরিফিকেশন সম্পন্ন করা যায়নি (HTTP ${res.status})।`);
     } catch {
       setStatus('error');
       setErrorMessage('সার্ভারের সাথে সংযোগ বিচ্ছিন্ন হয়েছে।');

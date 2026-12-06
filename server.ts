@@ -4,7 +4,6 @@ import http from 'http';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -31,6 +30,12 @@ const ENTITYSPORTS_DEMO_TOKEN = 'ec471071441bb2ac538a0ff901abd249';
 const ENTITYSPORTS_BASE_URL = 'https://restapi.entitysport.com/v2';
 function getEntitySportsToken(): string {
   return (process.env.ENTITYSPORTS_TOKEN || '').trim() || ENTITYSPORTS_DEMO_TOKEN;
+}
+function getTurnstileSecretKey(): string {
+  return (
+    (process.env.TURNSTILE_SECRET_KEY || '').trim() ||
+    (process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY || '').trim()
+  );
 }
 const TURNSTILE_SIGNING_SECRET =
   (process.env.TURNSTILE_SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
@@ -718,6 +723,7 @@ async function fetchUpstreamCricScore() {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(
     express.json({
       verify: (req, _res, buf) => {
@@ -735,6 +741,7 @@ async function startServer() {
       provider: 'entitysport',
       hasCustomApiKey: Boolean(process.env.CRICAPI_KEY && process.env.CRICAPI_KEY !== 'DEMO_KEY'),
       hasEntitySportsToken: Boolean((process.env.ENTITYSPORTS_TOKEN || '').trim()),
+      turnstileSecretConfigured: Boolean(getTurnstileSecretKey()),
       usingDemoToken: !(process.env.ENTITYSPORTS_TOKEN || '').trim(),
       refreshIntervalMs: 30000,
       timestamp: new Date().toISOString()
@@ -899,7 +906,7 @@ async function startServer() {
   app.get('/api/turnstile/status', (_req, res) => {
     res.json({
       enabled: true,
-      secretConfigured: Boolean((process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY || '').trim())
+      secretConfigured: Boolean(getTurnstileSecretKey())
     });
   });
 
@@ -907,57 +914,90 @@ async function startServer() {
     const cfToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
     const previewDomainError =
       typeof req.body?.previewErrorCode === 'string' ? req.body.previewErrorCode.trim() : '';
-    const turnstileSecret = (process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY || '').trim();
-    const requestHost = String(req.hostname || req.headers.host || '').toLowerCase();
+    const turnstileSecret = getTurnstileSecretKey();
+    const requestHost = String(
+      req.headers['x-forwarded-host'] || req.hostname || req.headers.host || ''
+    ).toLowerCase();
     const isPreviewNonCustomHost =
       !requestHost.includes('cricketmaster24.com') &&
       (requestHost.includes('.run.app') || requestHost.includes('localhost') || requestHost.includes('127.0.0.1'));
 
+    if (!turnstileSecret && !isPreviewNonCustomHost) {
+      res.status(503).json({
+        verified: false,
+        error: 'সার্ভারে TURNSTILE_SECRET_KEY সেট করা নেই। Settings → Secrets-এ Secret Key যোগ করুন।'
+      });
+      return;
+    }
+
     if (turnstileSecret) {
       if (!cfToken || cfToken.length > 4096) {
-        res.status(400).json({ verified: false, error: 'Invalid Turnstile verification token.' });
+        res.status(400).json({
+          verified: false,
+          error: 'অকার্যকর Turnstile টোকেন। অনুগ্রহ করে আবার ভেরিফাই করুন।'
+        });
         return;
       }
+
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
 
       try {
         const form = new URLSearchParams();
         form.set('secret', turnstileSecret);
         form.set('response', cfToken);
-        const remoteIp =
+        const rawIp =
           (typeof req.headers['cf-connecting-ip'] === 'string' && req.headers['cf-connecting-ip']) ||
           req.ip ||
           '';
-        if (remoteIp) form.set('remoteip', remoteIp);
+        const cleanIp = rawIp.split(',')[0].trim();
+        if (cleanIp && cleanIp.length <= 64) {
+          form.set('remoteip', cleanIp);
+        }
 
         const cfRes = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: form.toString()
+          body: form.toString(),
+          signal: controller.signal
         });
-        const cfJson = (await cfRes.json()) as {
-          success?: boolean;
-          'error-codes'?: string[];
-        };
+        clearTimeout(timeoutId);
+
+        const rawCfText = await cfRes.text();
+        let cfJson: { success?: boolean; 'error-codes'?: string[] } = {};
+        try {
+          cfJson = JSON.parse(rawCfText) as { success?: boolean; 'error-codes'?: string[] };
+        } catch {
+          cfJson = {};
+        }
 
         if (!cfRes.ok || !cfJson.success) {
+          const codes = Array.isArray(cfJson['error-codes']) ? cfJson['error-codes'] : [];
+          let banglaErr = 'Cloudflare Turnstile ভেরিফিকেশন ব্যর্থ হয়েছে। আবার চেষ্টা করুন।';
+          if (codes.includes('invalid-input-secret') || codes.includes('missing-input-secret')) {
+            banglaErr = 'সার্ভারের TURNSTILE_SECRET_KEY সঠিক নয়। Cloudflare ড্যাশবোর্ডের Secret Key যাচাই করুন।';
+          } else if (codes.includes('timeout-or-duplicate')) {
+            banglaErr = 'ভেরিফিকেশন টোকেনের মেয়াদ শেষ হয়েছে। রিসেট করে আবার ভেরিফাই করুন।';
+          } else if (codes.includes('invalid-input-response') || codes.includes('missing-input-response')) {
+            banglaErr = 'ভেরিফিকেশন টোকেনটি সঠিক নয়। রিসেট করে আবার চেষ্টা করুন।';
+          }
           res.status(403).json({
             verified: false,
-            error: 'Cloudflare Turnstile verification failed. Please retry.',
-            codes: cfJson['error-codes'] || []
+            error: banglaErr,
+            codes
           });
           return;
         }
       } catch {
+        clearTimeout(timeoutId);
         res.status(502).json({
           verified: false,
-          error: 'Unable to reach Cloudflare Turnstile verification service.'
+          error: 'Cloudflare Turnstile ভেরিফিকেশন সার্ভারে সংযোগ করা যায়নি। কিছুক্ষণ পর আবার চেষ্টা করুন।'
         });
         return;
       }
     } else {
-      // When CLOUDFLARE_TURNSTILE_SECRET_KEY is not yet configured in environment:
-      // 1) Require a genuine non-empty Turnstile widget response token (>= 20 chars), OR
-      // 2) Allow explicit hostname-mismatch (110200) preview fallback strictly on non-production preview hosts.
+      // Preview-only fallback when TURNSTILE_SECRET_KEY is not yet configured on .run.app / localhost
       const hasValidWidgetToken = cfToken.length >= 20 && cfToken.length <= 4096;
       const isAllowedPreviewDomainMismatch =
         isPreviewNonCustomHost && previewDomainError === '110200';
@@ -965,7 +1005,7 @@ async function startServer() {
       if (!hasValidWidgetToken && !isAllowedPreviewDomainMismatch) {
         res.status(403).json({
           verified: false,
-          error: 'Please complete Cloudflare Turnstile verification.'
+          error: 'অনুগ্রহ করে Cloudflare Turnstile ভেরিফিকেশন সম্পন্ন করুন।'
         });
         return;
       }
@@ -2195,14 +2235,17 @@ export class ErrorOverlay extends (typeof HTMLElement !== "undefined" ? HTMLElem
     let viteMiddleware: express.RequestHandler | null = null;
     let viteInitError: unknown = null;
 
-    const viteReady = createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: hmrEnabled ? { server: httpServer } : false,
-        ws: hmrEnabled ? { server: httpServer } : false
-      },
-      appType: 'spa'
-    })
+    const viteReady = import('vite')
+      .then(({ createServer: createViteServer }) =>
+        createViteServer({
+          server: {
+            middlewareMode: true,
+            hmr: hmrEnabled ? { server: httpServer } : false,
+            ws: hmrEnabled ? { server: httpServer } : false
+          },
+          appType: 'spa'
+        })
+      )
       .then((vite) => {
         viteMiddleware = vite.middlewares;
       })
@@ -2223,8 +2266,21 @@ export class ErrorOverlay extends (typeof HTMLElement !== "undefined" ? HTMLElem
     });
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (
+            filePath.endsWith('sw.js') ||
+            filePath.endsWith('firebase-messaging-sw.js') ||
+            filePath.endsWith('index.html')
+          ) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        }
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
