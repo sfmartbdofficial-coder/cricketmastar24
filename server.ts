@@ -31,14 +31,6 @@ const ENTITYSPORTS_BASE_URL = 'https://restapi.entitysport.com/v2';
 function getEntitySportsToken(): string {
   return (process.env.ENTITYSPORTS_TOKEN || '').trim() || ENTITYSPORTS_DEMO_TOKEN;
 }
-function getTurnstileSecretKey(): string {
-  return (
-    (process.env.TURNSTILE_SECRET_KEY || '').trim() ||
-    (process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY || '').trim()
-  );
-}
-const TURNSTILE_SIGNING_SECRET =
-  (process.env.TURNSTILE_SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
 
 const geminiAi = process.env.GEMINI_API_KEY
   ? new GoogleGenAI({
@@ -741,7 +733,6 @@ async function startServer() {
       provider: 'entitysport',
       hasCustomApiKey: Boolean(process.env.CRICAPI_KEY && process.env.CRICAPI_KEY !== 'DEMO_KEY'),
       hasEntitySportsToken: Boolean((process.env.ENTITYSPORTS_TOKEN || '').trim()),
-      turnstileSecretConfigured: Boolean(getTurnstileSecretKey()),
       usingDemoToken: !(process.env.ENTITYSPORTS_TOKEN || '').trim(),
       refreshIntervalMs: 30000,
       timestamp: new Date().toISOString()
@@ -827,201 +818,8 @@ async function startServer() {
     });
   });
 
-  // 1c. Cloudflare Turnstile Verification & Signed Access Token (In-Memory Bearer Auth)
-  const signTurnstileAccessToken = (): { token: string; expiresInSec: number } => {
-    const expiresInSec = 60 * 60 * 6; // 6 hours
-    const payload = {
-      v: 1,
-      purpose: 'turnstile-live-score',
-      exp: Math.floor(Date.now() / 1000) + expiresInSec,
-      nonce: crypto.randomBytes(8).toString('hex')
-    };
-    const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-    const sigB64 = crypto
-      .createHmac('sha256', TURNSTILE_SIGNING_SECRET)
-      .update(payloadB64)
-      .digest('base64url');
-    return { token: `${payloadB64}.${sigB64}`, expiresInSec };
-  };
-
-  const verifyTurnstileAccessToken = (rawToken: unknown): boolean => {
-    if (typeof rawToken !== 'string') return false;
-    const trimmed = rawToken.trim();
-    const parts = trimmed.split('.');
-    if (parts.length !== 2) return false;
-    const [payloadB64, sigB64] = parts;
-    if (!payloadB64 || !sigB64) return false;
-
-    const expectedSig = crypto
-      .createHmac('sha256', TURNSTILE_SIGNING_SECRET)
-      .update(payloadB64)
-      .digest('base64url');
-
-    const a = Buffer.from(sigB64, 'utf8');
-    const b = Buffer.from(expectedSig, 'utf8');
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
-
-    try {
-      const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
-        purpose?: string;
-        exp?: number;
-      };
-      if (parsed.purpose !== 'turnstile-live-score') return false;
-      if (typeof parsed.exp !== 'number' || parsed.exp < Math.floor(Date.now() / 1000)) {
-        return false;
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
-  const extractTurnstileBearer = (req: express.Request): string => {
-    const authHeader = String(req.headers.authorization || '').trim();
-    if (authHeader.toLowerCase().startsWith('bearer ')) {
-      return authHeader.slice(7).trim();
-    }
-    if (typeof req.query?.turnstileToken === 'string') {
-      return req.query.turnstileToken.trim();
-    }
-    return '';
-  };
-
-  const requireTurnstileVerification = (
-    req: express.Request,
-    res: express.Response,
-    next: express.NextFunction
-  ) => {
-    const token = extractTurnstileBearer(req);
-    if (!verifyTurnstileAccessToken(token)) {
-      res.status(403).json({
-        error: 'Cloudflare Turnstile verification is required before viewing live scores.',
-        requiresTurnstile: true
-      });
-      return;
-    }
-    next();
-  };
-
-  app.get('/api/turnstile/status', (_req, res) => {
-    res.json({
-      enabled: true,
-      secretConfigured: Boolean(getTurnstileSecretKey())
-    });
-  });
-
-  app.post('/api/turnstile/verify', async (req, res) => {
-    const cfToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
-    const previewDomainError =
-      typeof req.body?.previewErrorCode === 'string' ? req.body.previewErrorCode.trim() : '';
-    const turnstileSecret = getTurnstileSecretKey();
-    const requestHost = String(
-      req.headers['x-forwarded-host'] || req.hostname || req.headers.host || ''
-    ).toLowerCase();
-    const isPreviewNonCustomHost =
-      !requestHost.includes('cricketmaster24.com') &&
-      (requestHost.includes('.run.app') || requestHost.includes('localhost') || requestHost.includes('127.0.0.1'));
-
-    if (!turnstileSecret && !isPreviewNonCustomHost) {
-      res.status(503).json({
-        verified: false,
-        error: 'সার্ভারে TURNSTILE_SECRET_KEY সেট করা নেই। Settings → Secrets-এ Secret Key যোগ করুন।'
-      });
-      return;
-    }
-
-    if (turnstileSecret) {
-      if (!cfToken || cfToken.length > 4096) {
-        res.status(400).json({
-          verified: false,
-          error: 'অকার্যকর Turnstile টোকেন। অনুগ্রহ করে আবার ভেরিফাই করুন।'
-        });
-        return;
-      }
-
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 8000);
-
-      try {
-        const form = new URLSearchParams();
-        form.set('secret', turnstileSecret);
-        form.set('response', cfToken);
-        const rawIp =
-          (typeof req.headers['cf-connecting-ip'] === 'string' && req.headers['cf-connecting-ip']) ||
-          req.ip ||
-          '';
-        const cleanIp = rawIp.split(',')[0].trim();
-        if (cleanIp && cleanIp.length <= 64) {
-          form.set('remoteip', cleanIp);
-        }
-
-        const cfRes = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: form.toString(),
-          signal: controller.signal
-        });
-        clearTimeout(timeoutId);
-
-        const rawCfText = await cfRes.text();
-        let cfJson: { success?: boolean; 'error-codes'?: string[] } = {};
-        try {
-          cfJson = JSON.parse(rawCfText) as { success?: boolean; 'error-codes'?: string[] };
-        } catch {
-          cfJson = {};
-        }
-
-        if (!cfRes.ok || !cfJson.success) {
-          const codes = Array.isArray(cfJson['error-codes']) ? cfJson['error-codes'] : [];
-          let banglaErr = 'Cloudflare Turnstile ভেরিফিকেশন ব্যর্থ হয়েছে। আবার চেষ্টা করুন।';
-          if (codes.includes('invalid-input-secret') || codes.includes('missing-input-secret')) {
-            banglaErr = 'সার্ভারের TURNSTILE_SECRET_KEY সঠিক নয়। Cloudflare ড্যাশবোর্ডের Secret Key যাচাই করুন।';
-          } else if (codes.includes('timeout-or-duplicate')) {
-            banglaErr = 'ভেরিফিকেশন টোকেনের মেয়াদ শেষ হয়েছে। রিসেট করে আবার ভেরিফাই করুন।';
-          } else if (codes.includes('invalid-input-response') || codes.includes('missing-input-response')) {
-            banglaErr = 'ভেরিফিকেশন টোকেনটি সঠিক নয়। রিসেট করে আবার চেষ্টা করুন।';
-          }
-          res.status(403).json({
-            verified: false,
-            error: banglaErr,
-            codes
-          });
-          return;
-        }
-      } catch {
-        clearTimeout(timeoutId);
-        res.status(502).json({
-          verified: false,
-          error: 'Cloudflare Turnstile ভেরিফিকেশন সার্ভারে সংযোগ করা যায়নি। কিছুক্ষণ পর আবার চেষ্টা করুন।'
-        });
-        return;
-      }
-    } else {
-      // Preview-only fallback when TURNSTILE_SECRET_KEY is not yet configured on .run.app / localhost
-      const hasValidWidgetToken = cfToken.length >= 20 && cfToken.length <= 4096;
-      const isAllowedPreviewDomainMismatch =
-        isPreviewNonCustomHost && previewDomainError === '110200';
-
-      if (!hasValidWidgetToken && !isAllowedPreviewDomainMismatch) {
-        res.status(403).json({
-          verified: false,
-          error: 'অনুগ্রহ করে Cloudflare Turnstile ভেরিফিকেশন সম্পন্ন করুন।'
-        });
-        return;
-      }
-    }
-
-    const issued = signTurnstileAccessToken();
-    res.json({
-      verified: true,
-      accessToken: issued.token,
-      expiresInSec: issued.expiresInSec,
-      secretConfigured: Boolean(turnstileSecret)
-    });
-  });
-
-  // 2. Server-side Live Cricket Score Proxy (Protected by Turnstile + Protects API Key + 10s Caching)
-  app.get('/api/cricket/live', requireTurnstileVerification, async (_req, res) => {
+  // 2. Server-side Live Cricket Score Proxy (Protects API Key + 10s Caching)
+  app.get('/api/cricket/live', async (_req, res) => {
     const result = await fetchUpstreamCricScore();
     res.json({
       ...((typeof result.payload === 'object' && result.payload !== null) ? result.payload : {}),
@@ -1030,8 +828,8 @@ async function startServer() {
     });
   });
 
-  // 3. Detailed Match Scorecard + Live Info Proxy (Protected by Turnstile + 15s Cache)
-  app.get('/api/cricket/match/:id', requireTurnstileVerification, async (req, res) => {
+  // 3. Detailed Match Scorecard + Live Info Proxy (15s Cache)
+  app.get('/api/cricket/match/:id', async (req, res) => {
     const matchId = String(req.params.id || '').trim();
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(matchId)) {
       res.status(400).json({ error: 'Invalid match ID.' });
@@ -1087,8 +885,8 @@ async function startServer() {
     }
   });
 
-  // 4. Real-Time SSE Live Score Stream (Protected by Turnstile + Auto-refreshes every 30s)
-  app.get('/api/cricket/stream', requireTurnstileVerification, (_req, res) => {
+  // 4. Real-Time SSE Live Score Stream (Auto-refreshes every 30s)
+  app.get('/api/cricket/stream', (_req, res) => {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');

@@ -1,22 +1,6 @@
 import { MATCHES_DATA } from '../data/mockCricketData';
 import { CricketMatch } from '../types/cricket';
 
-let activeTurnstileAccessToken: string | null = null;
-
-export function setTurnstileAccessToken(token: string | null): void {
-  activeTurnstileAccessToken = token;
-}
-
-export function getTurnstileAccessToken(): string | null {
-  return activeTurnstileAccessToken;
-}
-
-function getTurnstileAuthHeaders(): Record<string, string> {
-  return activeTurnstileAccessToken
-    ? { Authorization: `Bearer ${activeTurnstileAccessToken}` }
-    : {};
-}
-
 export interface CricApiCurrentMatchInning {
   r?: number;
   w?: number;
@@ -661,8 +645,7 @@ export async function fetchMatchDetailsFromApi(
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 5000);
     const response = await fetch(`/api/cricket/match/${encodeURIComponent(matchId)}`, {
-      signal: controller.signal,
-      headers: getTurnstileAuthHeaders()
+      signal: controller.signal
     });
     clearTimeout(timeoutId);
     if (!response.ok) return null;
@@ -987,7 +970,6 @@ export async function fetchLiveScoreFromCricApi(currentMatches: CricketMatch[]):
   matches: CricketMatch[];
   source: 'api' | 'fallback';
   lastUpdated: string;
-  requiresTurnstile?: boolean;
 }> {
   const nowLabel = new Date().toLocaleTimeString([], {
     hour: '2-digit',
@@ -1001,24 +983,9 @@ export async function fetchLiveScoreFromCricApi(currentMatches: CricketMatch[]):
 
     // Always call server-side proxy so API key stays private on server.ts
     const response = await fetch('/api/cricket/live', {
-      signal: controller.signal,
-      headers: getTurnstileAuthHeaders()
+      signal: controller.signal
     });
     clearTimeout(timeoutId);
-
-    if (response.status === 403) {
-      const errBody = (await response.json().catch(() => null)) as {
-        requiresTurnstile?: boolean;
-      } | null;
-      if (errBody?.requiresTurnstile) {
-        return {
-          matches: currentMatches.length > 0 ? currentMatches : MATCHES_DATA,
-          source: 'fallback',
-          lastUpdated: nowLabel,
-          requiresTurnstile: true
-        };
-      }
-    }
 
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);

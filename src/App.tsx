@@ -13,8 +13,7 @@ import { t, isRtlLanguage, pickLang } from './data/i18n';
 import {
   fetchLiveScoreFromCricApi,
   fetchMatchDetailsFromApi,
-  mapCricApiPayloadToMatches,
-  setTurnstileAccessToken
+  mapCricApiPayloadToMatches
 } from './services/cricApi';
 import {
   attachForegroundPushVoiceListener,
@@ -51,7 +50,6 @@ import { CricketGuruFlicksTab } from './components/CricketGuruFlicksTab';
 import { CricketGuruFixturesTab } from './components/CricketGuruFixturesTab';
 import { CricketGuruSeriesTab } from './components/CricketGuruSeriesTab';
 import { LiveMatchCenter } from './components/LiveMatchCenter';
-import { TurnstileGate } from './components/TurnstileGate';
 import { FantasyMasterTab } from './components/FantasyMasterTab';
 import { NewsAndEditorial } from './components/NewsAndEditorial';
 import { RankingsView } from './components/RankingsView';
@@ -233,8 +231,6 @@ export default function App() {
     breakingNews: false
   });
   const [smartPrefs, setSmartPrefs] = useState<SmartAlertPrefs>(() => loadSmartAlertPrefs());
-  const [turnstileAccessToken, setTurnstileAccessTokenState] = useState<string | null>(null);
-  const isTurnstileVerified = Boolean(turnstileAccessToken);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [requestedSubTab, setRequestedSubTab] = useState<{
     tab: 'broadcast' | 'commentary' | 'scorecard' | 'fantasy' | 'live' | 'signals' | 'poll';
@@ -1091,42 +1087,23 @@ export default function App() {
     }
   };
 
-  const handleTurnstileVerified = useCallback(
-    (token: string) => {
-      setTurnstileAccessToken(token);
-      setTurnstileAccessTokenState(token);
-      showToast('নিরাপত্তা যাচাই সম্পন্ন হয়েছে — লাইভ স্কোর চালু হচ্ছে!');
-    },
-    [showToast]
-  );
-
   const fetchLiveScore = useCallback(async (showSkeleton = false) => {
-    if (!turnstileAccessToken) return;
     if (showSkeleton) setIsRefreshingScores(true);
     const result = await fetchLiveScoreFromCricApi(matchesRef.current);
-    if (result.requiresTurnstile) {
-      setTurnstileAccessToken(null);
-      setTurnstileAccessTokenState(null);
-      if (showSkeleton) setIsRefreshingScores(false);
-      return;
-    }
     setMatches(result.matches);
     if (showSkeleton) {
       setTimeout(() => setIsRefreshingScores(false), 320);
     }
-  }, [turnstileAccessToken]);
+  }, []);
 
   useEffect(() => {
-    if (!turnstileAccessToken) return;
     fetchLiveScore(true);
     const refreshMs = 30000;
     let fallbackInterval: number | null = null;
     let eventSource: EventSource | null = null;
 
     if (typeof EventSource !== 'undefined') {
-      eventSource = new EventSource(
-        `/api/cricket/stream?fast=1&turnstileToken=${encodeURIComponent(turnstileAccessToken)}`
-      );
+      eventSource = new EventSource('/api/cricket/stream?fast=1');
       eventSource.addEventListener('score', (evt: MessageEvent) => {
         try {
           const parsed = JSON.parse(evt.data);
@@ -1157,11 +1134,11 @@ export default function App() {
       eventSource?.close();
       if (fallbackInterval) clearInterval(fallbackInterval);
     };
-  }, [fetchLiveScore, turnstileAccessToken]);
+  }, [fetchLiveScore]);
 
   // 30-Second Live Scorecard, Commentary, Batters, Bowlers & Toss Sync when Match Details is open
   useEffect(() => {
-    if (!turnstileAccessToken || !isMatchDetailsOpen || !selectedMatchId) return;
+    if (!isMatchDetailsOpen || !selectedMatchId) return;
 
     let cancelled = false;
     const isApiBackedId = /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(selectedMatchId) || /^\d+$/.test(selectedMatchId);
@@ -1186,11 +1163,11 @@ export default function App() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [isMatchDetailsOpen, selectedMatchId, currentTab, turnstileAccessToken]);
+  }, [isMatchDetailsOpen, selectedMatchId, currentTab]);
 
   // Sync real-time pre-match toss results for API-backed upcoming matches every 30s
   useEffect(() => {
-    if (!turnstileAccessToken || currentTab !== 'upcoming') return;
+    if (currentTab !== 'upcoming') return;
     let cancelled = false;
 
     const syncUpcomingTosses = async () => {
@@ -1221,7 +1198,7 @@ export default function App() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [currentTab, turnstileAccessToken]);
+  }, [currentTab]);
 
   const handleToggleSmartPref = useCallback((key: keyof SmartAlertPrefs) => {
     setSmartPrefs((prev) => {
@@ -1816,12 +1793,9 @@ export default function App() {
         }}
         className="flex-1 max-w-7xl w-full mx-auto relative z-[1]"
       >
-        {/* MATCH DETAILS VIEW (Gated by Cloudflare Turnstile before viewing Live Scores) */}
+        {/* MATCH DETAILS VIEW */}
         {isMatchDetailsOpen ? (
-          !isTurnstileVerified ? (
-            <TurnstileGate isDarkMode={isDarkMode} onVerified={handleTurnstileVerified} />
-          ) : (
-            <div id="match-details-page" className="px-3 sm:px-6">
+          <div id="match-details-page" className="px-3 sm:px-6">
             <LiveMatchCenter
               match={selectedMatch}
               lang={lang}
@@ -1864,35 +1838,27 @@ export default function App() {
               }}
             />
           </div>
-          )
         ) : selectedSeries ? (
-          !isTurnstileVerified ? (
-            <TurnstileGate isDarkMode={isDarkMode} onVerified={handleTurnstileVerified} />
-          ) : (
-            <div className="px-3 sm:px-6">
-              <SeriesDetailView
-                seriesName={selectedSeries.name}
-                initialTab={selectedSeries.tab}
-                allMatches={matches}
-                newsList={newsList}
-                lang={lang}
-                langCode={selectedLanguageCode}
-                onBack={() => setSelectedSeries(null)}
-                onSelectMatch={(id) => openMatchDetails(id, 'live')}
-                onSelectPlayer={(name) => setSelectedPlayerName(name)}
-                onRequestPush={handleRequestPush}
-                onTabChange={(subTab) => setActiveSeriesSubTab(subTab)}
-                onNavigateWithAd={navigateWithInterstitial}
-              />
-            </div>
-          )
+          <div className="px-3 sm:px-6">
+            <SeriesDetailView
+              seriesName={selectedSeries.name}
+              initialTab={selectedSeries.tab}
+              allMatches={matches}
+              newsList={newsList}
+              lang={lang}
+              langCode={selectedLanguageCode}
+              onBack={() => setSelectedSeries(null)}
+              onSelectMatch={(id) => openMatchDetails(id, 'live')}
+              onSelectPlayer={(name) => setSelectedPlayerName(name)}
+              onRequestPush={handleRequestPush}
+              onTabChange={(subTab) => setActiveSeriesSubTab(subTab)}
+              onNavigateWithAd={navigateWithInterstitial}
+            />
+          </div>
         ) : (
           <div id="match-center-list">
             {/* ==================== TAB 1: HOME ==================== */}
-            {(currentTab === 'home' || currentTab === 'live') &&
-              (!isTurnstileVerified ? (
-                <TurnstileGate isDarkMode={isDarkMode} onVerified={handleTurnstileVerified} />
-              ) : (
+            {(currentTab === 'home' || currentTab === 'live') && (
               <CricketGuruHome
                 matches={matches}
                 selectedMatchId={selectedMatchId}
@@ -1932,7 +1898,7 @@ export default function App() {
                 onRequestPush={handleRequestPush}
                 onToast={showToast}
               />
-              ))}
+            )}
 
             {/* ==================== UPCOMING PAGE ==================== */}
             {currentTab === 'upcoming' && (
@@ -1965,10 +1931,7 @@ export default function App() {
             )}
 
             {/* ==================== TAB 2: MATCHES (FIXTURES & LIVE) ==================== */}
-            {currentTab === 'matches' &&
-              (!isTurnstileVerified ? (
-                <TurnstileGate isDarkMode={isDarkMode} onVerified={handleTurnstileVerified} />
-              ) : (
+            {currentTab === 'matches' && (
               <CricketGuruFixturesTab
                 matches={matches}
                 isPremium={isPremium}
@@ -1976,7 +1939,7 @@ export default function App() {
                 onOpenMatchDetails={(id) => openMatchDetails(id, 'live')}
                 onOpenPremium={() => setIsPremiumModalOpen(true)}
               />
-              ))}
+            )}
 
             {/* ==================== TAB 3: ASK AI (WHATSAPP CHAT) ==================== */}
             {currentTab === 'ai' && (
@@ -2126,17 +2089,14 @@ export default function App() {
             )}
 
             {/* ==================== SERIES HUB ==================== */}
-            {currentTab === 'seriesHub' &&
-              (!isTurnstileVerified ? (
-                <TurnstileGate isDarkMode={isDarkMode} onVerified={handleTurnstileVerified} />
-              ) : (
-                <CricketGuruSeriesTab
-                  matches={matches}
-                  onOpenMatchDetails={(id) => openMatchDetails(id, 'live')}
-                  onSelectPlayer={(name) => setSelectedPlayerName(name)}
-                  onActiveSeriesChange={(shortLabel) => setActiveSeriesTabLabel(shortLabel)}
-                />
-              ))}
+            {currentTab === 'seriesHub' && (
+              <CricketGuruSeriesTab
+                matches={matches}
+                onOpenMatchDetails={(id) => openMatchDetails(id, 'live')}
+                onSelectPlayer={(name) => setSelectedPlayerName(name)}
+                onActiveSeriesChange={(shortLabel) => setActiveSeriesTabLabel(shortLabel)}
+              />
+            )}
 
             {/* ==================== TAB 5: PROFILE & MORE HUB ==================== */}
             {isProfileMenuOpen && (
